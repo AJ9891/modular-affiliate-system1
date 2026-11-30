@@ -25,6 +25,7 @@ describe('email unsubscribe tokens', () => {
       userId: 'tenant-a',
     })
 
-    expect(verifyUnsubscribeToken(`${token.slice(0, -1)}x`)).toBeNull()
+    const tampered = token.replace(/^[^.]+/, (iv) => `${iv[0] === 'A' ? 'B' : 'A'}${iv.slice(1)}`)
+    expect(verifyUnsubscribeToken(tampered)).toBeNull()
   })
 })

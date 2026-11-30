@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type { SupabaseClient } from '@supabase/supabase-js'
 import { AutoresponderEmailProvider } from '@/lib/email/providers/autoresponder'
 import { getEmailRetryDelayMs, isTransientEmailFailure } from '@/lib/email/reliability'
 import type { SendEmailParams } from '@/lib/email/types'
@@ -136,5 +137,72 @@ describe('email delivery reliability', () => {
 
     expect(sendEmail).toHaveBeenCalledTimes(1)
     vi.useRealTimers()
+  })
+
+  it.each([
+    { status: 'cancelled', enrollmentEventSequence: 4, enrollmentEventId: 'evt-cancelled' },
+    { status: 'active', enrollmentEventSequence: 6, enrollmentEventId: 'evt-reenrolled' },
+  ])('does not deliver membership mail when the membership lifecycle no longer matches', async (enrollment) => {
+    const sendEmail = vi.fn().mockResolvedValue({ id: 'mock-message' })
+    const updates: Array<Record<string, unknown>> = []
+    const job = {
+      id: 'membership-job',
+      user_id: 'tenant-a',
+      message_type: 'marketing',
+      recipient_email: message.to.email,
+      recipient_name: null,
+      from_email: 'noreply@example.test',
+      from_name: 'Test',
+      subject: 'Membership follow-up',
+      html: '<p>Follow-up</p>',
+      text: null,
+      metadata: {
+        integration_id: 'integration-a',
+        membership_id: 'member-a',
+        membership_event_id: 'evt-enrolled',
+        membership_event_sequence: 5,
+      },
+      attempts: 1,
+      max_attempts: 5,
+      scheduled_for: new Date().toISOString(),
+    }
+    const from = vi.fn((table: string) => {
+      let updated: Record<string, unknown> | null = null
+      const query: Record<string, any> = {
+        select: vi.fn(() => query),
+        eq: vi.fn(() => query),
+        ilike: vi.fn(() => query),
+        in: vi.fn(() => query),
+        is: vi.fn(() => query),
+        limit: vi.fn(() => query),
+        update: vi.fn((values: Record<string, unknown>) => {
+          updated = values
+          return query
+        }),
+        maybeSingle: vi.fn(async () => {
+          if (table === 'membership_integrations') return { data: { id: 'integration-a' }, error: null }
+          if (table === 'membership_enrollments') {
+            return { data: enrollment, error: null }
+          }
+          return { data: null, error: null }
+        }),
+        then: (resolve: (value: unknown) => unknown, reject: (error: unknown) => unknown) =>
+          Promise.resolve({ data: table === 'email_subscribers' ? [] : null, error: null }).then((result) => {
+            if (updated) updates.push(updated)
+            return result
+          }).then(resolve, reject),
+      }
+      return query
+    })
+    const client = {
+      from,
+      rpc: vi.fn().mockResolvedValue({ data: [job], error: null }),
+    } as unknown as SupabaseClient
+    const provider = new AutoresponderEmailProvider({ sendEmail }, () => client)
+
+    await provider.runDueJobs(1)
+
+    expect(sendEmail).not.toHaveBeenCalled()
+    expect(updates).toContainEqual(expect.objectContaining({ status: 'cancelled' }))
   })
 })

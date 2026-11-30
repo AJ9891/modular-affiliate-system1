@@ -45,15 +45,25 @@ export function verifyUnsubscribeToken(token: string): UnsubscribeRecipient | nu
   const key = getEncryptionKey()
 
   try {
+    const decodeSegment = (segment: string) => {
+      if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null
+      const decoded = Buffer.from(segment, 'base64url')
+      return decoded.toString('base64url') === segment ? decoded : null
+    }
+    const iv = decodeSegment(encodedIv)
+    const encryptedPayload = decodeSegment(encodedPayload)
+    const authTag = decodeSegment(encodedTag)
+    if (!iv || !encryptedPayload || !authTag || iv.length !== 12 || authTag.length !== 16) return null
+
     const decipher = createDecipheriv(
       'aes-256-gcm',
       key,
-      Buffer.from(encodedIv, 'base64url')
+      iv
     )
     decipher.setAAD(Buffer.from('launchpad-email-unsubscribe:v1'))
-    decipher.setAuthTag(Buffer.from(encodedTag, 'base64url'))
+    decipher.setAuthTag(authTag)
     const plaintext = Buffer.concat([
-      decipher.update(Buffer.from(encodedPayload, 'base64url')),
+      decipher.update(encryptedPayload),
       decipher.final(),
     ])
     const payload = JSON.parse(plaintext.toString('utf8')) as Partial<UnsubscribePayload>

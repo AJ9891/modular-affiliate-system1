@@ -101,6 +101,7 @@ Enrollment payload:
 {
   "type": "membership.enrolled",
   "eventId": "stable-provider-event-id",
+  "eventSequence": 12,
   "membershipId": "stable-membership-id",
   "email": "member@example.test",
   "paymentStatus": "paid"
@@ -113,11 +114,12 @@ Cancellation payload:
 {
   "type": "membership.cancelled",
   "eventId": "stable-provider-event-id",
+  "eventSequence": 13,
   "membershipId": "stable-membership-id"
 }
 ```
 
-`eventId` must be stable across retries. The endpoint rejects extra fields and unpaid enrollment events, deduplicates events, and scopes automation lookup, enrollment state, and queued-message cancellation to the integration's configured tenant.
+The Bellaneuvo backend must assign a strictly increasing `eventSequence` per membership from its authoritative membership state, and reuse both `eventId` and `eventSequence` on retries. The sequence, rather than request arrival time, decides which enrollment/cancellation transition wins. The endpoint rejects extra fields and unpaid enrollment events, rejects conflicting reuse of an event ID, ignores stale events, and scopes automation lookup, enrollment state, and queued-message cancellation to the integration's configured tenant. Failed or interrupted events can be retried after the processing lease expires; enrollment email jobs are idempotent and revalidated against the active membership immediately before delivery.
 
 ## What Each Migration Does
 

@@ -692,6 +692,57 @@ export class AutoresponderEmailProvider implements EmailProvider {
     return nextStatus
   }
 
+  private async isMembershipDeliveryEligible(
+    admin: SupabaseClient,
+    userId: string | null,
+    metadata: Record<string, unknown>
+  ): Promise<boolean> {
+    const membershipKeys = [
+      'integration_id',
+      'membership_id',
+      'membership_event_id',
+      'membership_event_sequence',
+    ]
+    if (!membershipKeys.some((key) => key in metadata)) return true
+
+    const integrationId = metadata.integration_id
+    const membershipId = metadata.membership_id
+    const eventId = metadata.membership_event_id
+    const eventSequence = metadata.membership_event_sequence
+    if (
+      !userId ||
+      typeof integrationId !== 'string' ||
+      typeof membershipId !== 'string' ||
+      typeof eventId !== 'string' ||
+      typeof eventSequence !== 'number' ||
+      !Number.isSafeInteger(eventSequence)
+    ) {
+      return false
+    }
+
+    const { data: integration, error: integrationError } = await admin
+      .from('membership_integrations')
+      .select('id')
+      .eq('id', integrationId)
+      .eq('user_id', userId)
+      .eq('active', true)
+      .maybeSingle()
+    if (integrationError) throw new Error(integrationError.message || 'Failed to validate membership integration')
+    if (!integration) return false
+
+    const { data: enrollment, error: enrollmentError } = await admin
+      .from('membership_enrollments')
+      .select('status,enrollment_event_sequence,enrollment_event_id')
+      .eq('integration_id', integrationId)
+      .eq('external_membership_id', membershipId)
+      .maybeSingle()
+    if (enrollmentError) throw new Error(enrollmentError.message || 'Failed to validate membership enrollment')
+
+    return enrollment?.status === 'active' &&
+      enrollment.enrollment_event_sequence === eventSequence &&
+      enrollment.enrollment_event_id === eventId
+  }
+
   async getCampaignStats(campaignId: string): Promise<EmailStats> {
     const admin = this.getAdminClient()
     if (admin) {
@@ -1008,7 +1059,8 @@ export class AutoresponderEmailProvider implements EmailProvider {
         processed += 1
         const userId = job.user_id || null
         const messageType = job.message_type === 'transactional' ? 'transactional' : 'marketing'
-        const campaignId = (job.metadata as Record<string, unknown> | null)?.campaign_id
+        const metadata = (job.metadata || {}) as Record<string, unknown>
+        const campaignId = metadata.campaign_id
         if (typeof campaignId === 'string') campaignIds.add(campaignId)
 
         if (messageType === 'marketing' && await this.isSuppressed(userId, job.recipient_email)) {
@@ -1037,6 +1089,19 @@ export class AutoresponderEmailProvider implements EmailProvider {
           trackClicks: true,
           trackOpens: true,
           messageType,
+        }
+
+        if (!await this.isMembershipDeliveryEligible(admin, userId, metadata)) {
+          const { error: membershipError } = await admin
+            .from('email_autoresponder_jobs')
+            .update({
+              status: 'cancelled',
+              last_error: 'Membership is no longer active before delivery',
+              updated_at: new Date().toISOString(),
+            })
+            .eq('id', job.id)
+          if (membershipError) throw new Error(membershipError.message || 'Failed to cancel inactive membership email')
+          continue
         }
 
         let deliveryError: unknown
