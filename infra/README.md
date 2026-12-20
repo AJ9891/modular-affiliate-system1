@@ -215,3 +215,13 @@ GRANT ALL ON SCHEMA public TO public;
 - [Supabase Docs](https://supabase.com/docs)
 - [PostgreSQL Docs](https://www.postgresql.org/docs/)
 - Check `../docs/` for architecture documentation
+
+## Hosted membership/email table setup record
+
+The owner-approved December 20, 2026 setup applied the older autoresponder
+foundation prerequisite plus the readiness email-reliability and membership
+migrations. The public-tracking hardening migration was not part of this table
+setup. SQL copies with the hosted version numbers are in `supabase/migrations`.
+The three private email/membership RPCs explicitly revoke browser-role execution
+because the hosted default privileges grant it directly. See
+[the setup record](../docs/launchpad-bellaneuvo-database-setup.md).

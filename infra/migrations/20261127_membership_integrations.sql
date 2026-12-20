@@ -317,10 +317,10 @@ $$;
 drop function if exists public.claim_membership_integration_event(uuid, text, text, text, text);
 
 revoke all on function public.claim_membership_integration_event(uuid, text, text, text, text, bigint, text)
-  from public;
+  from public, anon, authenticated;
 grant execute on function public.claim_membership_integration_event(uuid, text, text, text, text, bigint, text)
   to service_role;
 revoke all on function public.activate_membership_integration_enrollment(uuid, text, text, bigint)
-  from public;
+  from public, anon, authenticated;
 grant execute on function public.activate_membership_integration_enrollment(uuid, text, text, bigint)
   to service_role;

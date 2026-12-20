@@ -81,5 +81,5 @@ as $$
   returning jobs.*;
 $$;
 
-revoke all on function public.claim_due_email_autoresponder_jobs(integer, uuid) from public;
+revoke all on function public.claim_due_email_autoresponder_jobs(integer, uuid) from public, anon, authenticated;
 grant execute on function public.claim_due_email_autoresponder_jobs(integer, uuid) to service_role;
