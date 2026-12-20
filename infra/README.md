@@ -225,3 +225,12 @@ setup. SQL copies with the hosted version numbers are in `supabase/migrations`.
 The three private email/membership RPCs explicitly revoke browser-role execution
 because the hosted default privileges grant it directly. See
 [the setup record](../docs/launchpad-bellaneuvo-database-setup.md).
+
+### Resend Free delivery option
+
+`EMAIL_PROVIDER=resend` uses Resend only as the final delivery transport. The
+built-in durable queue, automation and unsubscribe rules remain active. Configure
+`RESEND_API_KEY` as a server-only secret and use a verified `EMAIL_DEFAULT_FROM`.
+Daily/monthly quota exhaustion defers queued jobs until reset without enabling
+paid upgrades. See [Resend setup](../docs/resend-setup.md) for the account,
+subdomain verification, key scoping, and controlled release steps.

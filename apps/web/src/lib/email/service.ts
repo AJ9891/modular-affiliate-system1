@@ -1,12 +1,13 @@
 import { AutoresponderEmailProvider } from '@/lib/email/providers/autoresponder'
 import { SesEmailProvider } from '@/lib/email/providers/ses'
+import { ResendEmailTransport } from '@/lib/email/providers/resend'
 import type { EmailProvider } from '@/lib/email/types'
 
-type ProviderKey = 'autoresponder' | 'ses'
+type ProviderKey = 'autoresponder' | 'ses' | 'resend'
 
 function resolveProviderKey(): ProviderKey {
   const configured = (process.env.EMAIL_PROVIDER || '').trim().toLowerCase()
-  if (configured === 'ses' || configured === 'autoresponder') {
+  if (configured === 'ses' || configured === 'autoresponder' || configured === 'resend') {
     return configured
   }
 
@@ -15,6 +16,10 @@ function resolveProviderKey(): ProviderKey {
 
 function createEmailProvider(): EmailProvider {
   const providerKey = resolveProviderKey()
+
+  if (providerKey === 'resend') {
+    return new AutoresponderEmailProvider(new ResendEmailTransport())
+  }
 
   if (providerKey === 'ses') {
     return new AutoresponderEmailProvider(new SesEmailProvider())

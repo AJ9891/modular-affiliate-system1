@@ -2,7 +2,7 @@ import { log } from '@/lib/log'
 import { SesEmailProvider } from '@/lib/email/providers/ses'
 import { createServiceRoleClient } from '@/lib/supabase-server'
 import type { SupabaseClient } from '@supabase/supabase-js'
-import { getEmailRetryDelayMs, isTransientEmailFailure, MAX_EMAIL_ATTEMPTS } from '@/lib/email/reliability'
+import { getEmailRetryDelayMs, getEmailQuotaRetryAt, isTransientEmailFailure, MAX_EMAIL_ATTEMPTS } from '@/lib/email/reliability'
 import { createUnsubscribeUrl } from '@/lib/email/unsubscribe'
 import type {
   AddSubscriberParams,
@@ -280,10 +280,10 @@ export class AutoresponderEmailProvider implements EmailProvider {
     )
   }
 
-  private async addUnsubscribeDetails(params: SendEmailParams): Promise<SendEmailParams> {
+  private async addUnsubscribeDetails(params: SendEmailParams, cachedUrl?: string): Promise<SendEmailParams> {
     if (params.messageType === 'transactional') return params
 
-    const unsubscribeUrl = createUnsubscribeUrl({
+    const unsubscribeUrl = cachedUrl || createUnsubscribeUrl({
       email: params.to.email,
       userId: params.userId || null,
     })
@@ -1089,6 +1089,7 @@ export class AutoresponderEmailProvider implements EmailProvider {
           trackClicks: true,
           trackOpens: true,
           messageType,
+          idempotencyKey: `email-job:${job.id}`,
         }
 
         if (!await this.isMembershipDeliveryEligible(admin, userId, metadata)) {
@@ -1106,7 +1107,18 @@ export class AutoresponderEmailProvider implements EmailProvider {
 
         let deliveryError: unknown
         try {
-          await this.transport.sendEmail(await this.addUnsubscribeDetails(params))
+          // Persist the randomly encrypted unsubscribe URL before sending, so
+          // a retry has the same body as well as the same provider idempotency key.
+          let unsubscribeUrl = typeof metadata.delivery_unsubscribe_url === 'string'
+            ? metadata.delivery_unsubscribe_url : undefined
+          if (messageType === 'marketing' && !unsubscribeUrl) {
+            unsubscribeUrl = createUnsubscribeUrl({ email: params.to.email, userId })
+            metadata.delivery_unsubscribe_url = unsubscribeUrl
+            const { error: metadataError } = await admin.from('email_autoresponder_jobs')
+              .update({ metadata }).eq('id', job.id)
+            if (metadataError) throw new Error('Unable to persist email delivery metadata')
+          }
+          await this.transport.sendEmail(await this.addUnsubscribeDetails(params, unsubscribeUrl))
         } catch (error) {
           deliveryError = error
         }
@@ -1114,15 +1126,17 @@ export class AutoresponderEmailProvider implements EmailProvider {
         if (deliveryError) {
           const attempts = Number(job.attempts || 0)
           const maxAttempts = Number(job.max_attempts || MAX_EMAIL_ATTEMPTS)
-          const retry = isTransientEmailFailure(deliveryError) && attempts < maxAttempts
+          const quotaRetryAt = getEmailQuotaRetryAt(deliveryError)
+          const retry = !!quotaRetryAt || (isTransientEmailFailure(deliveryError) && attempts < maxAttempts)
           const message = deliveryError instanceof Error ? deliveryError.message : 'Email delivery failed'
           const { error: updateError } = await admin
             .from('email_autoresponder_jobs')
             .update({
               status: retry ? 'queued' : 'failed',
               scheduled_for: retry
-                ? new Date(Date.now() + getEmailRetryDelayMs(attempts)).toISOString()
+                ? quotaRetryAt || new Date(Date.now() + getEmailRetryDelayMs(attempts)).toISOString()
                 : job.scheduled_for,
+              ...(quotaRetryAt ? { attempts: Math.max(0, attempts - 1) } : {}),
               last_error: message.slice(0, 1000),
               updated_at: new Date().toISOString(),
             })
@@ -1177,18 +1191,24 @@ export class AutoresponderEmailProvider implements EmailProvider {
       }
 
       try {
-        await this.transport.sendEmail(await this.addUnsubscribeDetails(job.params))
+        if (job.params.messageType !== 'transactional' && typeof job.metadata.delivery_unsubscribe_url !== 'string') {
+          job.metadata.delivery_unsubscribe_url = createUnsubscribeUrl({ email: job.recipient.email, userId: job.userId })
+        }
+        await this.transport.sendEmail(await this.addUnsubscribeDetails({ ...job.params, idempotencyKey: `email-job:${job.id}` },
+          typeof job.metadata.delivery_unsubscribe_url === 'string' ? job.metadata.delivery_unsubscribe_url : undefined))
         job.status = 'sent'
         job.lastError = undefined
         sent += 1
       } catch (sendError) {
         job.lastError = sendError instanceof Error ? sendError.message : 'Failed to send autoresponder job'
+        const quotaRetryAt = getEmailQuotaRetryAt(sendError)
         job.status =
-          isTransientEmailFailure(sendError) && job.attempts < job.maxAttempts
+          quotaRetryAt || (isTransientEmailFailure(sendError) && job.attempts < job.maxAttempts)
             ? 'queued'
             : 'failed'
         if (job.status === 'queued') {
-          job.scheduledFor = new Date(Date.now() + getEmailRetryDelayMs(job.attempts)).toISOString()
+          job.scheduledFor = quotaRetryAt || new Date(Date.now() + getEmailRetryDelayMs(job.attempts)).toISOString()
+          if (quotaRetryAt) job.attempts = Math.max(0, job.attempts - 1)
         }
         failed += 1
       }
